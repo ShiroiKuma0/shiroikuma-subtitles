@@ -39,10 +39,24 @@ because the cross-check scores a given text by the model's own logits.
 In the Org file a line starting with `*` or `#+` inside a source block is
 written with a leading `,` (Org's escape), indented or not; it tangles back.
 
+## Version, changelog, commit and release
+
+Sync, commit and release are the global skills "up", "c", "p" with the sheet
+`~/.claude/skills/up/repos/shiroikuma-subtitles.md`.
+
+One version `x.y.z` covers the whole tool — books and films alike — and every
+user-facing change raises it in **all** of these places, which must agree:
+
+- the top headline of `subtitles.org` (`* subtitles - version x.y.z - …`);
+- `VERSION="x.y.z"` in `subtitles.org` (what `--version` prints);
+- `version` in `pyproject.toml`;
+- `__version__` in `shiroikuma_subtitles/__init__.py`.
+
+The same change prepends a `** x.y.z` / `*** <UTC stamp> (曜日)` / `**** entry`
+block to `* Changelog` in `subtitles.org`.
+
 ## Films (`subtitles mkv`)
 
-- Bump the version in the top headline and prepend a `** x.y.z` / `*** <UTC
-  stamp> (曜日)` / `**** entry` block to `* Changelog` for user-facing changes.
 - Tunables live in the `Parameters` block of the Python half. Add a language
   by adding a `LANG[...]` entry.
 - The work dir `/tmp/subtitles/<basename>` caches the VAD and both Whisper

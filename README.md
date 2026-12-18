@@ -1,6 +1,6 @@
 # shiroikuma-subtitles
 
-Subtitles for [shiroikuma-jisho](https://github.com/shiroikuma/shiroikuma-jisho),
+Subtitles for [shiroikuma-jisho](https://github.com/ShiroiKuma0/shiroikuma-jisho),
 the player that speaks **one cue and stops**, from two kinds of source:
 
 ```
