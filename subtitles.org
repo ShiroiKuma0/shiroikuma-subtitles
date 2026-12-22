@@ -2,7 +2,7 @@
 #+AUTHOR: 白い熊
 #+STARTUP: fold
 
-* subtitles - version 2.6.2 - description
+* subtitles - version 2.7.0 - description
 :PROPERTIES:
 :VISIBILITY: folded
 :END:
@@ -144,7 +144,10 @@ subtitles mkv [options] INPUT            INPUT: any audio or video file ffmpeg r
                 single unprompted pass); a name may carry variants: 正=誤1|誤2
   -m MODEL      Whisper model (default large-v3)
   -a N          audio stream index inside a container (default: the first
-                stream tagged with LANG, else 0)
+                stream tagged with LANG, else 0); a second dub of LANG is
+                a film of its own: output, cache, corrections and review
+                carry ".dub2" after the basename, and -M keeps one track
+                per dub, named 日本語 1 and 日本語 2
   -o OUT.srt    output (default INPUT-basename.LANG.srt beside the input)
   -w DIR        work dir with the cache (default /tmp/subtitles/BASENAME)
   -f            force re-transcription, ignore cached passes
@@ -157,9 +160,9 @@ subtitles mkv [options] INPUT            INPUT: any audio or video file ffmpeg r
                 dub, where the dialogue is (default auto: when it has one)
   -M            update the input MKV in place: the SRT, named in its own
                 language (日本語) and marked with the hidden track tag
-                SHIROIKUMA_SUBTITLES, replaces the tool's earlier one (the
-                track of LANG with that tag, or one given by -R), else goes
-                in before the first
+                SHIROIKUMA_SUBTITLES, replaces the tool's earlier one for
+                the same dub (the track of LANG with that tag, or one given
+                by -R), else goes in before the first
                 subtitle track of LANG (text before bitmap), after all
                 subtitles when there is none; any other track is kept;
                 verified before replacing; the SRT and the review then move
@@ -208,6 +211,11 @@ emacs --batch -l org --eval '(progn (setq org-confirm-babel-evaluate nil) (org-b
   into the Hugging Face cache; the ECAPA speaker model (80 MB) into
   =/tmp/subtitles/models=.
 * Changelog
+** 2.7.0
+*** 2026-12-22_09-10-00 UTC (火曜日)
+**** A film may carry two dubs of one language, each with its own track (Enter the Dragon: both Japanese dubs of the disc). The dub is the place of its audio track among the audio tracks of the language, and the tool's track carries it in a second hidden tag, SHIROIKUMA_SUBTITLES_DUB; a track without it — every one written so far — is dub 1. subtitles mkv -a N -M on the second Japanese audio track replaces only the track of that dub, else puts the new one behind the first dub's, and once the film holds both they are named 日本語 1 and 日本語 2 (the one already there is renamed in the same remux; a film with one dub keeps 日本語). Before, -M took the second dub's SRT for a new version of the first and replaced it.
+**** A later dub is a film of its own for everything kept by name: FILM.dub2.ja.srt, the cache /tmp/subtitles/FILM.dub2, the corrections file FILM.dub2.tsv and the review FILM.dub2.possible-ja-CORRECTIONS-review.srt — the two dubs say different words, and shared corrections or a shared cache would put one dub's lines into the other.
+**** fix-mkv --dub K names the track on a film that holds several; without it a film with one tagged track works as before and one with several is refused with exit 3, as it was. The output lines and exit codes are unchanged.
 ** 2.6.2
 *** 2026-11-07_19-28-16 UTC (土曜日)
 **** No more stray dash at the head of a one-speaker line (Nineteen Eighty-Four, 29:37: -平気よ; 244 such lines over 40 films). Whisper writes the dash that opens each speaker's line in the subtitles it learned on, as a word of its own, and it was kept as text. It is dropped now; the tool places its own dashes where it finds two speakers in one cue. A hyphen inside a word stays (T-800, AK-47, Wi-Fi, 50-50).
@@ -376,7 +384,7 @@ extras =subtitles -s= installs.
 # Tangled from subtitles.org in ~/git/shiroikuma-subtitles.  Edit that, never
 # this file: the next tangle overwrites it.
 
-VERSION="2.6.2"
+VERSION="2.7.0"
 VENV="${SUBTITLES_VENV:-$HOME/venv.shiroikuma-subtitles}"
 REPO="${SUBTITLES_REPO:-$HOME/git/shiroikuma-subtitles}"
 GITURL="https://github.com/ShiroiKuma0/shiroikuma-subtitles"
@@ -3946,21 +3954,34 @@ subtitle track of the language, so that text precedes bitmap; after
 all subtitle tracks when there is none.  A publisher's SubRip of the
 language is never touched.
 
+A film can carry two dubs of one language (Enter the Dragon: two
+Japanese dubs from the disc), and each gets its own track.  The dub is
+the place of its audio track among the audio tracks of the language,
+counted from 1, and the track carries it in a second hidden tag,
+=SHIROIKUMA_SUBTITLES_DUB=; a track without that tag belongs to dub 1,
+which is every track written before 2.7.0.  Only the track of the same
+dub is replaced.  A new one goes behind the tool's tracks of the dubs
+before it, so the subtitle tracks stand in the order of their audio
+tracks.  As soon as the film holds the tool's tracks for more than one
+dub they are told apart by name — 日本語 1, 日本語 2 — and the ones
+already there are renamed in the same remux; with one dub the name
+stays 日本語.
+
 The remux goes to a file beside the film, after a free-space check,
 and is verified — the tracks in the new order, every video and audio
 stream with its packet count unchanged, exactly one track carrying the
-tag — before it replaces the original by rename.  Return codes, which
+tag for this dub — before it replaces the original by rename.  Return codes, which
 =fix-mkv= passes on: 3 a track given with =-R= is not a SubRip of the
 language, 5 the remux failed verification (original untouched, the
 remux kept beside it), 6 not enough space.  With =GUI= set, mkvmerge's
 progress is printed as =PROGRESS 0.42= lines.
 #+begin_src bash
-put_track() {    # FILM SRT LANG REPLACE-IDS WORKDIR GUI
-    local input="$1" srt="$2" lang="$3" replace="$4" work="$5" gui="$6" py="${PY:-python3}"
-    local order name olddef excl tmp tagxml need avail nold nnew nexp nexcl nown l p
+put_track() {    # FILM SRT LANG REPLACE-IDS WORKDIR GUI [DUB]
+    local input="$1" srt="$2" lang="$3" replace="$4" work="$5" gui="$6" dub="${7:-1}" py="${PY:-python3}"
+    local order name olddef excl renames tmp tagxml need avail nold nnew nexp nexcl nown l p r
     order="$(mkvmerge -J "$input" | "$py" -c '
 import json, sys
-d = json.load(sys.stdin); lang = sys.argv[1]; extra = [int(x) for x in sys.argv[2].split(",") if x.strip()]
+d = json.load(sys.stdin); lang = sys.argv[1]; extra = [int(x) for x in sys.argv[2].split(",") if x.strip()]; dub = int(sys.argv[3])
 iso = {"ja": "jpn", "en": "eng", "cs": "cze ces", "de": "ger deu", "fr": "fre fra", "es": "spa", "it": "ita", "ko": "kor", "zh": "chi zho", "ru": "rus", "pt": "por", "nl": "dut nld", "pl": "pol", "sv": "swe"}
 same = lambda t: (t or "").lower() == lang or (t or "").lower() in iso.get(lang, "").split()
 ids = [t["id"] for t in d["tracks"]]
@@ -3970,17 +3991,30 @@ srt = [i for i in own if d["tracks"][ids.index(i)]["codec"].startswith("SubRip")
 bad = [i for i in extra if i not in srt]
 if bad: sys.exit("-R %s: not a SubRip track of %s" % (",".join(map(str, bad)), lang))
 # the tool'"'"'s own earlier SRT — tagged SHIROIKUMA_SUBTITLES (named Whisper in 2.2.x) — or one given by -R: replaced; a publisher'"'"'s SRT is kept
+props = lambda i: d["tracks"][ids.index(i)]["properties"]
 own_track = lambda p: bool(p.get("tag_shiroikuma_subtitles")) or p.get("track_name") == "Whisper"
-old = [i for i in srt if own_track(d["tracks"][ids.index(i)]["properties"]) or i in extra]
-at = old[0] if old else (own[0] if own else (subs[-1] + 1 if subs else len(ids)))
+def dub_of(p):      # a track from before 2.7.0 carries no dub: it is the first
+    try: return int(p.get("tag_shiroikuma_subtitles_dub") or 1)
+    except ValueError: return 1
+tool = {i: dub_of(props(i)) for i in srt if own_track(props(i))}
+old = [i for i in srt if tool.get(i) == dub or i in extra]
+rest = {i: k for i, k in tool.items() if i not in old}       # the tool'"'"'s tracks of the other dubs: kept
+before = [i for i, k in rest.items() if k < dub]
+at = old[0] if old else (max(before) + 1 if before else (own[0] if own else (subs[-1] + 1 if subs else len(ids))))
 keep = [i for i in ids if i not in old]
 order = ["0:%d" % i for i in keep if i < at] + ["1:0"] + ["0:%d" % i for i in keep if i >= at]   # the track it goes before, when nothing is replaced, follows it
-prev = d["tracks"][ids.index(old[0])]["properties"] if old else {}
-print(",".join(order) + "|" + ",".join(str(i) for i in old) + "|" + ("yes" if prev.get("default_track") else "no") + "|" + {"ja": "日本語", "en": "English", "de": "Deutsch", "cs": "Čeština", "fr": "Français", "es": "Español", "it": "Italiano", "ko": "한국어", "zh": "中文", "ru": "Русский", "pl": "Polski", "pt": "Português", "nl": "Nederlands", "sv": "Svenska"}.get(lang, lang))' "$lang" "$replace" 2>&1)" || { echo "Error: $order"; return 3; }
-    name="${order#*|*|*|}"; order="${order%|*}"      # named in its own language (日本語); the replaced track's default flag is carried over
-    olddef="${order##*|}"; order="${order%|*}"
-    excl="${order#*|}"; order="${order%|*}"
+prev = props(old[0]) if old else {}
+name = {"ja": "日本語", "en": "English", "de": "Deutsch", "cs": "Čeština", "fr": "Français", "es": "Español", "it": "Italiano", "ko": "한국어", "zh": "中文", "ru": "Русский", "pl": "Polski", "pt": "Português", "nl": "Nederlands", "sv": "Svenska"}.get(lang, lang)
+several = bool(set(rest.values()) - {dub})                    # the tool'"'"'s tracks of more than one dub: told apart by number
+print("|".join([",".join(order), ",".join(str(i) for i in old), "yes" if prev.get("default_track") else "no",
+                "%s %d" % (name, dub) if several else name,
+                ",".join("%d:%s %d" % (i, name, k) for i, k in sorted(rest.items())) if several else ""]))' "$lang" "$replace" "$dub" 2>&1)" || { echo "Error: $order"; return 3; }
+    IFS='|' read -r order excl olddef name renames <<< "$order"      # named in its own language (日本語); the replaced track's default flag is carried over
     local subopt=(); [ -n "$excl" ] && subopt=(--subtitle-tracks "!$excl")
+    if [ -n "$renames" ]
+    then
+        while IFS= read -r -d , r; do subopt+=(--track-name "$r"); done <<< "$renames,"
+    fi
     tmp="$input.remux-tmp"
     need=$(( $(stat -c %s "$input") / 1024 + 65536 )); avail=$(df -Pk "$(dirname "$input")" | awk 'NR == 2 { print $4 }')
     if [ "$avail" -lt "$need" ]
@@ -3990,7 +4024,7 @@ print(",".join(order) + "|" + ",".join(str(i) for i in old) + "|" + ("yes" if pr
     fi
     rm -f "$tmp"
     tagxml="$work/track-tags.xml"      # the hidden mark of the tool's own track
-    printf '<?xml version="1.0"?>\n<Tags><Tag><Targets/><Simple><Name>SHIROIKUMA_SUBTITLES</Name><String>%s</String></Simple></Tag></Tags>\n' "$VERSION" > "$tagxml"
+    printf '<?xml version="1.0"?>\n<Tags><Tag><Targets/><Simple><Name>SHIROIKUMA_SUBTITLES</Name><String>%s</String></Simple><Simple><Name>SHIROIKUMA_SUBTITLES_DUB</Name><String>%s</String></Simple></Tag></Tags>\n' "$VERSION" "$dub" > "$tagxml"
     if [ "$gui" = 1 ]
     then
         mkvmerge --gui-mode -o "$tmp" "${subopt[@]}" "$input" --language 0:"$lang" --default-track-flag 0:"$olddef" --track-name "0:$name" --tags "0:$tagxml" --sub-charset 0:UTF-8 "$srt" --track-order "$order" | while IFS= read -r l
@@ -4023,13 +4057,23 @@ print(",".join(order) + "|" + ",".join(str(i) for i in old) + "|" + ("yes" if pr
         echo "Error: video/audio packet counts differ between the original and the remux; the original is untouched, the remux is at $tmp"
         return 5
     fi
-    nown="$(mkvmerge -J "$tmp" | "$py" -c 'import json,sys; print(sum(1 for t in json.load(sys.stdin)["tracks"] if t["type"] == "subtitles" and t["properties"].get("tag_shiroikuma_subtitles")))')"
+    nown="$(mkvmerge -J "$tmp" | "$py" -c 'import json,sys; print(sum(1 for t in json.load(sys.stdin)["tracks"] if t["type"] == "subtitles" and t["properties"].get("tag_shiroikuma_subtitles") and str(t["properties"].get("tag_shiroikuma_subtitles_dub") or 1) == sys.argv[1]))' "$dub")"
     if [ "$nown" -ne 1 ]
     then
-        echo "Error: the remux has $nown tracks tagged as this tool's, expected 1; the original is untouched, the remux is at $tmp"
+        echo "Error: the remux has $nown tracks tagged as this tool's for dub $dub, expected 1; the original is untouched, the remux is at $tmp"
         return 5
     fi
     mv -f "$tmp" "$input"
+}
+
+audio_dub() {    # FILM LANG N -> which dub of LANG the audio stream N (as -a counts) is, from 1; 1 when it is not of LANG
+    ffprobe -v error -select_streams a -show_entries stream=index:stream_tags=language -of json "$1" | python3 -c '
+import json, sys
+lang, n = sys.argv[1].lower(), int(sys.argv[2])
+iso = {"ja": "jpn", "en": "eng", "cs": "cze ces", "de": "ger deu", "fr": "fre fra", "es": "spa", "it": "ita", "ko": "kor", "zh": "chi zho", "ru": "rus", "pt": "por", "nl": "dut nld", "pl": "pol", "sv": "swe"}
+tags = [((s.get("tags") or {}).get("language") or "").lower() for s in json.load(sys.stdin).get("streams", [])]
+same = [i for i, t in enumerate(tags) if t == lang or t in iso.get(lang, "").split()]
+print(same.index(n) + 1 if n in same else 1)' "$2" "$3"
 }
 #+end_src
 ** mkv — films: the driver
@@ -4116,7 +4160,11 @@ Options (default in brackets):
                 normalise to it:  正=誤1|誤2
   -m MODEL      Whisper model: turbo, large-v3, medium, small ... [large-v3]
   -a N          audio stream index inside a container [the first stream
-                tagged with LANG, else 0]
+                tagged with LANG, else 0]; the second audio stream of LANG
+                is a second dub and a film of its own: its output, cache,
+                corrections file and review carry ".dub2" after the
+                basename, and with -M it gets its own track — one per dub,
+                named 日本語 1 and 日本語 2 once there are two
   -o OUT.srt    output file [INPUT-basename.LANG.srt beside the input]
   -w DIR        work dir with the cache [/tmp/subtitles/INPUT-basename]
   -f            force re-transcription, ignore the cached passes
@@ -4134,9 +4182,9 @@ Options (default in brackets):
                 on it; mix: a downmix of all channels [auto]
   -M            update the input MKV in place: the SRT, named in its own
                 language (ja: 日本語) and marked with the hidden track tag
-                SHIROIKUMA_SUBTITLES, replaces the tool's earlier one — the
-                track of LANG carrying that tag, or one given by -R — else
-                goes before the first
+                SHIROIKUMA_SUBTITLES, replaces the tool's earlier one for the
+                same dub — the track of LANG carrying that tag, or one given
+                by -R — else goes before the first
                 subtitle track of LANG (text before bitmap), after all subtitle
                 tracks when there is none; every other track is kept, a
                 publisher's SubRip of LANG too; the remux is verified
@@ -4260,6 +4308,9 @@ case "$PROBE" in
 esac
 BASE="$(basename "$INPUT")"; BASE="${BASE%.*}"
 DIR="$(cd "$(dirname "$INPUT")" && pwd)"
+# a second dub of the language (-a N) is a film of its own for everything kept by name: output, cache, corrections, review
+DUB=1; [ -z "$ASTREAM" ] || DUB="$(audio_dub "$INPUT" "$LANGCODE" "$ASTREAM")"
+[ "$DUB" -gt 1 ] && BASE="$BASE.dub$DUB"
 [ -z "$OUT" ] && OUT="$DIR/$BASE.$LANGCODE.srt"
 [ -z "$WORK" ] && WORK="/tmp/subtitles/$BASE"
 [ -z "$FIXES" ] && FIXES="${XDG_DATA_HOME:-$HOME/.local/share}/subtitles/fixes/$BASE.tsv"
@@ -4435,7 +4486,7 @@ then
     echo "-------------------------"
     echo "Updating $INPUT in place: inserting $OUT ..."
     echo "-------------------------"
-    put_track "$INPUT" "$OUT" "$LANGCODE" "$REPLACE" "$WORK" 0 || exit 1
+    put_track "$INPUT" "$OUT" "$LANGCODE" "$REPLACE" "$WORK" 0 "$DUB" || exit 1
     MKVDONE=1
     echo "Updated: $INPUT"
     mkvmerge -J "$INPUT" | "$PY" -c 'import json,sys
@@ -4510,15 +4561,22 @@ ${C}OPTIONS${R}
                             VERIFIED, it and WORKING.srt are deleted
     --expect-sha256 HEX     refuse unless the film's track is still the
                             one extracted (sha256 of mkvextract's output)
+    --dub K                 a film with the tool's tracks for several dubs
+                            (日本語 1, 日本語 2): the track of dub K, as its
+                            hidden tag SHIROIKUMA_SUBTITLES_DUB says (a
+                            track without that tag is dub 1); needed only
+                            when there is more than one
     -l LANG                 the track's language [ja]
 
 ${C}OUTPUT${R} (stdout, one event per line)
     PROGRESS 0.42   CHANGED n   FIXES path   VERIFIED (last, on success)
-    Changed lines go to ~/.local/share/subtitles/fixes/<basename>.tsv,
-    so a later ${PROG} mkv keeps them.
+    Changed lines go to ~/.local/share/subtitles/fixes/<basename>.tsv
+    (<basename>.dubK.tsv for a dub after the first), so a later
+    ${PROG} mkv keeps them.
 
 ${C}EXIT${R}
-    0 done   2 usage   3 no tagged track, or more than one   4 WORKING.srt
+    0 done   2 usage   3 no tagged track, more than one without --dub, or
+    none for the dub given   4 WORKING.srt
     not UTF-8 or fails lint   5 the remux failed verification (the film is
     untouched, the remux is kept beside it)   6 not enough space
     7 the film's track changed since it was extracted
@@ -4526,7 +4584,7 @@ HELP
 }
 
 fix_main() (
-    REVIEW=""; EXPECT=""; LANGCODE="ja"; ARGS=()
+    REVIEW=""; EXPECT=""; LANGCODE="ja"; DUB=""; ARGS=()
     while [ $# -gt 0 ]
     do
         case "$1" in
@@ -4535,6 +4593,8 @@ fix_main() (
             --expect-sha256) EXPECT="${2:-}"; shift 2 || exit 2 ;;
             --expect-sha256=*) EXPECT="${1#*=}"; shift ;;
             -l) LANGCODE="${2:-}"; shift 2 || exit 2 ;;
+            --dub) DUB="${2:-}"; shift 2 || exit 2 ;;
+            --dub=*) DUB="${1#*=}"; shift ;;
             -h|--help) fix_help; exit 0 ;;
             -*) echo "Error: unknown option $1"; exit 2 ;;
             *) ARGS+=("$1"); shift ;;
@@ -4546,6 +4606,7 @@ fix_main() (
     [ -f "$FILM" ] || { echo "Error: no such film: $FILM"; exit 2; }
     [ -f "$SRT" ] || { echo "Error: no such SRT: $SRT"; exit 2; }
     [ -z "$REVIEW" ] || [ -f "$REVIEW" ] || { echo "Error: no such review: $REVIEW"; exit 2; }
+    case "$DUB" in ""|[1-9]) ;; *) echo "Error: --dub takes a number from 1, not '$DUB'"; exit 2 ;; esac
     iconv -f UTF-8 -t UTF-8 "$SRT" > /dev/null 2>&1 || { echo "Error: $SRT is not UTF-8"; exit 4; }
     WORKDIR="$(mktemp -d)"; trap 'rm -rf "$WORKDIR"' EXIT
     CLEAN="$WORKDIR/$(basename "$SRT")"     # mkvextract writes a BOM, so the working copy has one; mkvmerge drops it anyway
@@ -4558,9 +4619,12 @@ fix_main() (
     TRACK="$(mkvmerge -J "$FILM" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-t = [t for t in d["tracks"] if t["type"] == "subtitles" and t["codec"].startswith("SubRip") and t["properties"].get("tag_shiroikuma_subtitles")]
-print(t[0]["id"] if len(t) == 1 else "n%d" % len(t))')"
-    case "$TRACK" in n*) echo "Error: $FILM has ${TRACK#n} SubRip tracks tagged as this tool's (SHIROIKUMA_SUBTITLES), expected 1"; exit 3 ;; esac
+dub = lambda t: str(t["properties"].get("tag_shiroikuma_subtitles_dub") or 1)      # a track from before 2.7.0 carries no dub: it is the first
+t = [t for t in d["tracks"] if t["type"] == "subtitles" and t["codec"].startswith("SubRip") and t["properties"].get("tag_shiroikuma_subtitles")
+     and sys.argv[1] in ("", dub(t))]
+print("%d %s" % (t[0]["id"], dub(t[0])) if len(t) == 1 else "n%d" % len(t))' "$DUB")"
+    case "$TRACK" in n*) echo "Error: $FILM has ${TRACK#n} SubRip tracks tagged as this tool's (SHIROIKUMA_SUBTITLES)${DUB:+ for dub $DUB}, expected 1 (--dub K names one of several)"; exit 3 ;; esac
+    DUB="${TRACK#* }"; TRACK="${TRACK% *}"
     mkvextract tracks "$FILM" "$TRACK:$WORKDIR/current.srt" > /dev/null
     if [ -n "$EXPECT" ] && [ "$(sha256sum "$WORKDIR/current.srt" | cut -d' ' -f1)" != "${EXPECT,,}" ]
     then
@@ -4568,6 +4632,7 @@ print(t[0]["id"] if len(t) == 1 else "n%d" % len(t))')"
         exit 7
     fi
     BASE="$(basename "$FILM")"; BASE="${BASE%.*}"
+    [ "$DUB" -gt 1 ] && BASE="$BASE.dub$DUB"      # as subtitles mkv -a names a later dub's corrections
     FIXFILE="${XDG_DATA_HOME:-$HOME/.local/share}/subtitles/fixes/$BASE.tsv"
     CHANGED="$(python3 - "$WORKDIR/current.srt" "$CLEAN" "$FIXFILE" <<'PYEOF'
 import os, re, sys
@@ -4607,7 +4672,7 @@ PYEOF
     if [ "$CHANGED" -gt 0 ]
     then
         echo "FIXES $FIXFILE"
-        PY=python3 put_track "$FILM" "$CLEAN" "$LANGCODE" "" "$WORKDIR" 1 || exit $?
+        PY=python3 put_track "$FILM" "$CLEAN" "$LANGCODE" "" "$WORKDIR" 1 "$DUB" || exit $?
     fi
     echo "VERIFIED"
     if [ -n "$REVIEW" ]

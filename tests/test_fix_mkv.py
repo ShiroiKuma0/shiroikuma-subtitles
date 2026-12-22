@@ -167,3 +167,80 @@ def test_line_entries_and_fragments_are_read_apart(film_py, tmp_path):
     f.write_text("帰る\tカイル\t1:30:55\nLINE\t急げ\t急げ!\\n急げ!\t0:00:05.000\n", encoding="utf-8")
     assert [x[:2] for x in film_py.read_fixes(str(f))] == [("帰る", "カイル")]
     assert film_py.read_line_fixes(str(f)) == [("急げ", "急げ!\n急げ!", 5.0)]
+
+
+# --- two dubs of one language: one track of the tool's per dub ---
+
+def put(film, srt_path, dub, work):
+    """put_track of the tangled script, as `subtitles mkv -a N -M` calls it"""
+    cmd = "source <(sed '/^case \"${1:-}\" in$/,$d' %s); put_track \"$1\" \"$2\" ja '' \"$3\" 0 \"$4\"" % SCRIPT()
+    return subprocess.run(["bash", "-c", cmd, "put", str(film), str(srt_path), str(work), str(dub)], capture_output=True, text=True)
+
+
+def own(film):
+    return [(t["properties"].get("track_name"), t["properties"].get("tag_shiroikuma_subtitles_dub"))
+            for t in tracks(film) if t["properties"].get("tag_shiroikuma_subtitles")]
+
+
+SECOND = ["いい天気だ", "カイルはどこにいる", "急ぐんだ", "行くぞ"]
+
+
+@pytest.fixture
+def two_dubs(tmp_path, film):
+    (tmp_path / "second.srt").write_text(srt(SECOND), encoding="utf-8")
+    r = put(film, tmp_path / "second.srt", 2, tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return film
+
+
+def test_a_second_dub_gets_its_own_track_behind_the_first_and_both_are_numbered(tmp_path, two_dubs):
+    subs = tracks(two_dubs)
+    assert [(t["properties"].get("language"), t["properties"].get("track_name")) for t in subs] == \
+           [("eng", None), ("jpn", "日本語 1"), ("jpn", "日本語 2"), ("jpn", None)]
+    assert own(two_dubs) == [("日本語 1", None), ("日本語 2", "2")]      # the first, written before 2.7.0, carries no dub
+    assert "急げ" in extract(two_dubs, subs[1]["id"], tmp_path / "a.srt")
+    assert "急ぐんだ" in extract(two_dubs, subs[2]["id"], tmp_path / "b.srt")
+    assert "急げ！" in extract(two_dubs, subs[3]["id"], tmp_path / "p.srt")     # the publisher's, untouched
+
+
+def test_each_dub_is_replaced_alone(tmp_path, two_dubs):
+    (tmp_path / "first-new.srt").write_text(srt(["今日は晴れ", "カイルはどこだ", "急げよ", "行こう"]), encoding="utf-8")
+    r = put(two_dubs, tmp_path / "first-new.srt", 1, tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    subs = tracks(two_dubs)
+    assert own(two_dubs) == [("日本語 1", "1"), ("日本語 2", "2")] and len(subs) == 4
+    assert "急げよ" in extract(two_dubs, subs[1]["id"], tmp_path / "a.srt")
+    assert "急ぐんだ" in extract(two_dubs, subs[2]["id"], tmp_path / "b.srt")
+
+
+def test_fix_mkv_needs_the_dub_named_when_there_are_two(tmp_path, two_dubs):
+    env = dict(os.environ, XDG_DATA_HOME=str(tmp_path / "share"))
+    w = two_dubs.with_name(two_dubs.stem + ".ja-whisper-working.srt")
+    w.write_text("\ufeff" + srt(["いい天気だ", "カイルはどこにいる", "急ぐんだ!", "行くぞ"]), encoding="utf-8")
+    data = two_dubs.read_bytes()
+    r = fix(two_dubs, w, env=env)
+    assert r.returncode == 3 and two_dubs.read_bytes() == data
+    r = fix(two_dubs, w, "--dub", 3, env=env)
+    assert r.returncode == 3 and two_dubs.read_bytes() == data
+    r = fix(two_dubs, w, "--dub", 2, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "CHANGED 1" in r.stdout.splitlines() and r.stdout.splitlines()[-1] == "VERIFIED"
+    subs = tracks(two_dubs)
+    assert own(two_dubs) == [("日本語 1", None), ("日本語 2", "2")]
+    assert "急ぐんだ!" in extract(two_dubs, subs[2]["id"], tmp_path / "b.srt")
+    assert "急げ" in extract(two_dubs, subs[1]["id"], tmp_path / "a.srt")
+    fixes = tmp_path / "share" / "subtitles" / "fixes"
+    assert (fixes / (two_dubs.stem + ".dub2.tsv")).read_text(encoding="utf-8").splitlines() == ["LINE\t急ぐんだ\t急ぐんだ!\t0:00:05.000"]
+    assert not (fixes / (two_dubs.stem + ".tsv")).exists()
+
+
+def test_the_dub_is_the_place_among_the_audio_tracks_of_the_language(tmp_path):
+    tone = lambda n, f: subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=%d" % f, "-t", "2",
+                                        "-c:a", "aac", str(tmp_path / n)], check=True)
+    tone("en.m4a", 300); tone("ja1.m4a", 400); tone("ja2.m4a", 500)
+    f = tmp_path / "three.mka"
+    subprocess.run(["mkvmerge", "-q", "-o", str(f), "--language", "0:eng", str(tmp_path / "en.m4a"),
+                    "--language", "0:jpn", str(tmp_path / "ja1.m4a"), "--language", "0:jpn", str(tmp_path / "ja2.m4a")], check=True)
+    cmd = "source <(sed '/^case \"${1:-}\" in$/,$d' %s); for n in 0 1 2; do audio_dub \"$1\" ja $n; done" % SCRIPT()
+    r = subprocess.run(["bash", "-c", cmd, "dub", str(f)], capture_output=True, text=True)
+    assert r.stdout.split() == ["1", "1", "2"], r.stdout + r.stderr

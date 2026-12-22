@@ -72,6 +72,15 @@ block to `* Changelog` in `subtitles.org`.
   (or one given with `-R`). Never go back to replacing every SubRip
   track of the language: Snatch, 座頭市, 相撲道 and 四股踏んじゃった。 carry the
   publisher's Japanese as SubRip, and it would be deleted.
+- A film with two dubs of one language (Enter the Dragon) carries one of the
+  tool's tracks per dub. The dub is the place of its audio track among the
+  audio tracks of the language, kept in the hidden track tag
+  `SHIROIKUMA_SUBTITLES_DUB`; a track without it is dub 1. `-a N -M` replaces
+  only the track of its own dub, and the tracks are named 日本語 1, 日本語 2
+  only once a film holds more than one — never number the track of a film
+  with one dub, and never count audio tracks to decide it: a Japanese film
+  with a commentary has two Japanese audio tracks and one dub. A later dub
+  keeps its own cache, corrections file and review (`<basename>.dub2…`).
 - `subtitles fix-mkv FILM WORKING.srt` puts 白い熊's corrections (made in
   白い熊 縁's correction mode) back into the tagged track, through the same
   `put_track` as `-M`, and appends each changed line to the film's fixes TSV
